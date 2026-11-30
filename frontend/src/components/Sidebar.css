@@ -1,0 +1,27 @@
+.sidebar {
+  width: 200px;
+  background: #f5f5f5;
+  padding: 1rem;
+  box-sizing: border-box;
+}
+.sidebar-title {
+  margin: 0 0 1rem 0;
+  font-size: 1.2rem;
+  text-align: center;
+}
+.sidebar-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.sidebar-list li {
+  margin: 0.5rem 0;
+}
+.sidebar-list a {
+  text-decoration: none;
+  color: #333;
+}
+.sidebar-list a.active {
+  font-weight: bold;
+  color: #0066cc;
+}

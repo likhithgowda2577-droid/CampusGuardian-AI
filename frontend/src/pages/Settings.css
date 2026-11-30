@@ -1,0 +1,58 @@
+/* Settings page – dark modern styling */
+.settings {
+  padding: 1.5rem;
+  max-width: 800px;
+  margin: 0 auto;
+  color: #e0e0e0;
+}
+
+.settings h1 {
+  margin-bottom: 1rem;
+  color: #ffffff;
+}
+
+.settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.settings-form label {
+  display: flex;
+  flex-direction: column;
+  font-size: 0.9rem;
+  color: #c8c8d8;
+}
+
+.settings-form input {
+  margin-top: 0.25rem;
+  padding: 0.5rem 0.75rem;
+  background: #2c2c3a;
+  border: 1px solid #444455;
+  border-radius: 4px;
+  color: #e0e0e0;
+}
+
+.settings-form button {
+  align-self: flex-start;
+  padding: 0.6rem 1.2rem;
+  background: #4f9ef9;
+  border: none;
+  border-radius: 4px;
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.2s;
+  margin-top: 0.5rem;
+}
+
+.settings-form button:hover {
+  background: #3a7fd1;
+}
+
+/* Responsive */
+@media (max-width: 600px) {
+  .settings {
+    padding: 1rem;
+  }
+}
