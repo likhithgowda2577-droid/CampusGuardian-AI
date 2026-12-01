@@ -1,15 +1,12 @@
 from . import config
 
-def calculate(appliance_statuses: dict, persons: list) -> dict:
-    """Calculate energy consumption and wastage based on current statuses.
+def calculate(appliance_statuses: dict, persons: list, elapsed_seconds: float = 1.0) -> dict:
+    """Calculate energy consumption and wastage based on current statuses and actual elapsed time.
     Returns a dict with:
-        total_power_watts, operating_hours (approx 1/60 of a minute per frame),
+        total_power_watts, operating_hours,
         energy_kwh, cost, wasted_energy_kwh, wasted_cost, per_appliance dict.
     """
-    # Assume each processed frame corresponds to FRAME_SKIP * (1/30) seconds approx.
-    # For simplicity, treat each call as 1 second of operation.
-    seconds_per_call = 1
-    hours = seconds_per_call / 3600.0
+    hours = max(0.0, float(elapsed_seconds)) / 3600.0
 
     power_map = {
         "Light": config.settings.POWER_LIGHT,

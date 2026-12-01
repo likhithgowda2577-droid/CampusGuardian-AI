@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react'
 import { apiUrl, wsUrl } from '../utils/api'
-import { SectionHeader, StatusBadge, Button } from '../components/ui'
+import { SectionHeader, StatusBadge, Button, EmptyState } from '../components/ui'
 import {
   VideoIcon,
   PlayIcon,
@@ -10,86 +10,22 @@ import {
   FanIcon,
   MonitorIcon,
   AlertTriangleIcon,
-  CheckCircleIcon,
+  RefreshIcon,
   ZapIcon,
 } from '../components/Icons'
 import './LiveMonitoring.css'
 
-const LiveMonitoring = () => {
-  const [data, setData] = useState({
-    occupancy: 0,
-    appliances: {},
-    energy: {},
-    demo_mode: true,
-  })
-  const [cameraRunning, setCameraRunning] = useState(false)
-  const [wsConnected, setWsConnected] = useState(false)
-  const [pendingAction, setPendingAction] = useState(null) // 'start' | 'stop' | null
+const CameraFeedCard = ({ camera, onConnect, onDisconnect, onRemove, pendingId }) => {
+  const [liveData, setLiveData] = useState(camera)
   const [streamKey, setStreamKey] = useState(0)
-  const [error, setError] = useState('')
-
-  const fetchData = useCallback(async () => {
-    try {
-      const res = await fetch(apiUrl('/api/dashboard'))
-      if (!res.ok) {
-        throw new Error(`Backend returned ${res.status}`)
-      }
-      const json = await res.json()
-      setData({
-        occupancy: json.occupancy ?? 0,
-        appliances: json.appliances ?? {},
-        energy: json.energy ?? {},
-        demo_mode: Boolean(json.demo_mode),
-      })
-      setError('')
-    } catch (err) {
-      setError(err.message)
-    }
-  }, [])
-
-  const startCamera = async () => {
-    setPendingAction('start')
-    setError('')
-    try {
-      const res = await fetch(apiUrl('/api/camera/start'), {
-        method: 'POST',
-      })
-      const json = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        throw new Error(json.detail || 'Unable to start camera')
-      }
-      setCameraRunning(true)
-      setStreamKey((prev) => prev + 1)
-    } catch (err) {
-      setError(err.message)
-    } finally {
-      setPendingAction(null)
-    }
-  }
-
-  const stopCamera = async () => {
-    setPendingAction('stop')
-    setError('')
-    try {
-      const res = await fetch(apiUrl('/api/camera/stop'), {
-        method: 'POST',
-      })
-      const json = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        throw new Error(json.detail || 'Unable to stop camera')
-      }
-      setCameraRunning(false)
-    } catch (err) {
-      setError(err.message)
-    } finally {
-      setPendingAction(null)
-    }
-  }
+  const [wsConnected, setWsConnected] = useState(false)
 
   useEffect(() => {
-    fetchData()
+    setLiveData(camera)
+  }, [camera])
 
-    const ws = new WebSocket(wsUrl('/ws/updates'))
+  useEffect(() => {
+    const ws = new WebSocket(wsUrl(`/ws/cameras/${camera.camera_id}`))
 
     ws.onopen = () => setWsConnected(true)
     ws.onclose = () => setWsConnected(false)
@@ -98,97 +34,396 @@ const LiveMonitoring = () => {
     ws.onmessage = (event) => {
       try {
         const payload = JSON.parse(event.data)
-        setData({
-          occupancy: payload.occupancy ?? 0,
-          appliances: payload.appliances ?? {},
-          energy: payload.energy ?? {},
-          demo_mode: Boolean(payload.demo_mode),
-        })
-      } catch (err) {
-        console.error('Invalid WebSocket data:', err)
+        setLiveData((prev) => ({ ...prev, ...payload }))
+      } catch {
+        // Ignore malformed messages
       }
     }
 
-    return () => {
-      ws.close()
-    }
-  }, [fetchData])
+    return () => ws.close()
+  }, [camera.camera_id])
 
-  const { occupancy, appliances, energy, demo_mode } = data
+  const connected = Boolean(liveData.connected)
+  const occupancy = Number(liveData.occupancy ?? 0)
+  const appliances = liveData.appliances ?? {}
+  const energy = liveData.energy ?? {}
+
   const lightStatus = appliances?.Light?.status ?? 'N/A'
   const fanStatus = appliances?.Fan?.status ?? 'N/A'
   const monitorStatus = appliances?.Monitor?.status ?? 'N/A'
-  const wastedEnergy = Number(energy?.wasted_energy_kwh ?? 0)
-  const wastedCost = Number(energy?.wasted_cost ?? 0)
+
   const totalPower = Number(energy?.total_power_watts ?? 0)
+  const totalEnergy = Number(liveData.total_energy_kwh ?? energy?.energy_kwh ?? 0)
+  const totalWasted = Number(liveData.total_wasted_kwh ?? energy?.wasted_energy_kwh ?? 0)
 
-  const anyApplianceOn =
-    lightStatus === 'ON' || fanStatus === 'ON' || monitorStatus === 'ON'
-  const isWasting = wastedEnergy > 0 || (occupancy === 0 && anyApplianceOn)
+  const anyOn = lightStatus === 'ON' || fanStatus === 'ON' || monitorStatus === 'ON'
+  const isWasting = Number(energy?.wasted_energy_kwh ?? 0) > 0 || (connected && occupancy === 0 && anyOn)
 
-  const applianceCards = [
-    {
-      label: 'Light',
-      status: lightStatus,
-      icon: <LightbulbIcon size={18} />,
-    },
-    {
-      label: 'Fan',
-      status: fanStatus,
-      icon: <FanIcon size={18} />,
-    },
-    {
-      label: 'Monitor',
-      status: monitorStatus,
-      icon: <MonitorIcon size={18} />,
-    },
-  ]
+  const isBusy = pendingId === camera.camera_id
+
+  const handleConnectClick = async () => {
+    const ok = await onConnect(camera.camera_id)
+    if (ok) {
+      setStreamKey((prev) => prev + 1)
+    }
+  }
+
+  return (
+    <article className={`cam-card ${isWasting ? 'cam-card--wasting' : ''}`}>
+      <div className="cam-card-header">
+        <div className="cam-card-title-group">
+          <h3 className="cam-card-title">{liveData.classroom_name}</h3>
+          <span className="cam-card-device">
+            {liveData.device_name || `Camera ${liveData.camera_index}`} • Index {liveData.camera_index}
+          </span>
+        </div>
+        <div className="cam-card-badges">
+          <StatusBadge
+            label={connected ? 'Connected' : 'Disconnected'}
+            tone={connected ? 'success' : 'neutral'}
+            pulse={connected}
+          />
+          {wsConnected && (
+            <StatusBadge label="WS" tone="info" />
+          )}
+        </div>
+      </div>
+
+      <div className="cam-video-stage">
+        {connected ? (
+          <img
+            key={streamKey}
+            src={apiUrl(`/api/cameras/${camera.camera_id}/video`)}
+            alt={`${liveData.classroom_name} live feed`}
+            className="cam-video-img"
+            onError={() => {
+              setLiveData((prev) => ({ ...prev, connected: false }))
+            }}
+          />
+        ) : (
+          <div className="cam-standby">
+            <VideoIcon size={26} />
+            <span>Camera Disconnected</span>
+          </div>
+        )}
+      </div>
+
+      <div className="cam-metrics-row tabular-nums">
+        <div className="cam-metric-chip">
+          <UsersIcon size={15} />
+          <span className="cam-metric-label">Occupancy</span>
+          <strong className="cam-metric-val">{occupancy}</strong>
+        </div>
+        <div className="cam-metric-chip">
+          <ZapIcon size={15} />
+          <span className="cam-metric-label">Consumed</span>
+          <strong className="cam-metric-val">{totalEnergy.toFixed(4)} kWh</strong>
+        </div>
+        <div className={`cam-metric-chip ${isWasting ? 'cam-metric-chip--danger' : ''}`}>
+          <AlertTriangleIcon size={15} />
+          <span className="cam-metric-label">Wasted</span>
+          <strong className="cam-metric-val">{totalWasted.toFixed(4)} kWh</strong>
+        </div>
+      </div>
+
+      <div className="cam-appliances-row">
+        <div className="cam-app-pill">
+          <LightbulbIcon size={14} />
+          <span>Light</span>
+          <StatusBadge
+            label={lightStatus}
+            tone={lightStatus === 'ON' ? (occupancy === 0 && connected ? 'danger' : 'success') : 'neutral'}
+          />
+        </div>
+        <div className="cam-app-pill">
+          <FanIcon size={14} />
+          <span>Fan</span>
+          <StatusBadge
+            label={fanStatus}
+            tone={fanStatus === 'ON' ? (occupancy === 0 && connected ? 'danger' : 'success') : 'neutral'}
+          />
+        </div>
+        <div className="cam-app-pill">
+          <MonitorIcon size={14} />
+          <span>Monitor</span>
+          <StatusBadge
+            label={monitorStatus}
+            tone={monitorStatus === 'ON' ? (occupancy === 0 && connected ? 'danger' : 'success') : 'neutral'}
+          />
+        </div>
+      </div>
+
+      <div className="cam-card-footer">
+        <span className="cam-power-meta tabular-nums">
+          Load: <strong>{totalPower.toFixed(0)} W</strong>
+        </span>
+        <div className="cam-card-actions">
+          <Button
+            variant="primary"
+            size="sm"
+            icon={<PlayIcon size={12} />}
+            onClick={handleConnectClick}
+            disabled={connected || isBusy}
+            loading={isBusy && !connected}
+          >
+            Connect
+          </Button>
+          <Button
+            variant="danger"
+            size="sm"
+            icon={<SquareIcon size={11} />}
+            onClick={() => onDisconnect(camera.camera_id)}
+            disabled={!connected || isBusy}
+            loading={isBusy && connected}
+          >
+            Disconnect
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => onRemove(camera.camera_id)}
+            disabled={isBusy}
+          >
+            Remove
+          </Button>
+        </div>
+      </div>
+    </article>
+  )
+}
+
+const LiveMonitoring = () => {
+  const [cameras, setCameras] = useState([])
+  const [discovered, setDiscovered] = useState([])
+  const [selectedIndex, setSelectedIndex] = useState('')
+  const [classroomName, setClassroomName] = useState('')
+  const [discovering, setDiscovering] = useState(false)
+  const [adding, setAdding] = useState(false)
+  const [pendingId, setPendingId] = useState(null)
+  const [error, setError] = useState('')
+
+  const fetchCameras = useCallback(async () => {
+    try {
+      const res = await fetch(apiUrl('/api/cameras'))
+      if (!res.ok) throw new Error(`Backend returned ${res.status}`)
+      const json = await res.json()
+      setCameras(Array.isArray(json.cameras) ? json.cameras : [])
+      setError('')
+    } catch (err) {
+      setError(err.message)
+    }
+  }, [])
+
+  const discoverCameras = useCallback(async () => {
+    setDiscovering(true)
+    setError('')
+    try {
+      const res = await fetch(apiUrl('/api/cameras/discover'))
+      if (!res.ok) throw new Error('Unable to discover cameras')
+      const json = await res.json()
+      const list = Array.isArray(json.cameras) ? json.cameras : []
+      setDiscovered(list)
+      const firstFree = list.find((c) => !c.assigned) || list[0]
+      if (firstFree !== undefined) {
+        setSelectedIndex(String(firstFree.index))
+      }
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setDiscovering(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    fetchCameras()
+    discoverCameras()
+  }, [fetchCameras, discoverCameras])
+
+  const handleAddCamera = async (e) => {
+    e.preventDefault()
+    if (selectedIndex === '') {
+      setError('Please detect and select an available camera device first.')
+      return
+    }
+    const trimmedName = classroomName.trim()
+    if (!trimmedName) {
+      setError('Please enter a classroom name (e.g., Classroom 101).')
+      return
+    }
+
+    const chosen = discovered.find((d) => String(d.index) === String(selectedIndex))
+    setAdding(true)
+    setError('')
+
+    try {
+      const res = await fetch(apiUrl('/api/cameras'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          camera_index: Number(selectedIndex),
+          classroom_name: trimmedName,
+          device_name: chosen?.name || `Camera ${selectedIndex}`,
+        }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(json.detail || 'Failed to add camera')
+      }
+      setClassroomName('')
+      await Promise.all([fetchCameras(), discoverCameras()])
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setAdding(false)
+    }
+  }
+
+  const handleConnect = async (cameraId) => {
+    setPendingId(cameraId)
+    setError('')
+    try {
+      const res = await fetch(apiUrl(`/api/cameras/${cameraId}/connect`), {
+        method: 'POST',
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(json.detail || 'Unable to connect camera')
+      }
+      await fetchCameras()
+      return true
+    } catch (err) {
+      setError(err.message)
+      return false
+    } finally {
+      setPendingId(null)
+    }
+  }
+
+  const handleDisconnect = async (cameraId) => {
+    setPendingId(cameraId)
+    setError('')
+    try {
+      const res = await fetch(apiUrl(`/api/cameras/${cameraId}/disconnect`), {
+        method: 'POST',
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(json.detail || 'Unable to disconnect camera')
+      }
+      await fetchCameras()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setPendingId(null)
+    }
+  }
+
+  const handleRemove = async (cameraId) => {
+    setPendingId(cameraId)
+    setError('')
+    try {
+      const res = await fetch(apiUrl(`/api/cameras/${cameraId}`), {
+        method: 'DELETE',
+      })
+      if (!res.ok) {
+        throw new Error('Unable to remove camera')
+      }
+      await Promise.all([fetchCameras(), discoverCameras()])
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setPendingId(null)
+    }
+  }
+
+  const connectedCount = cameras.filter((c) => c.connected).length
 
   return (
     <div className="live-page page-enter">
       <SectionHeader
-        title="Live Monitoring"
-        subtitle="Real-time YOLOv8 person detection and MJPEG camera stream"
+        title="Live Multi-Camera Monitoring"
+        subtitle="Manage up to three simultaneous USB & integrated cameras with independent YOLOv8 & energy pipelines"
         badge={
           <div className="live-badges">
             <StatusBadge
-              label={cameraRunning ? 'Camera Live' : 'Camera Standby'}
-              tone={cameraRunning ? 'success' : 'neutral'}
-              pulse={cameraRunning}
+              label={`${connectedCount} / ${cameras.length} Active`}
+              tone={connectedCount > 0 ? 'success' : 'neutral'}
+              pulse={connectedCount > 0}
             />
             <StatusBadge
-              label={wsConnected ? 'WebSocket Connected' : 'WebSocket Offline'}
-              tone={wsConnected ? 'info' : 'warning'}
+              label={`${discovered.length} Devices Detected`}
+              tone="info"
             />
-            <StatusBadge
-              label={demo_mode ? 'Demo Appliances' : 'AI Appliances'}
-              tone="neutral"
-            />
-          </div>
-        }
-        actions={
-          <div className="live-controls">
-            <Button
-              variant="primary"
-              icon={<PlayIcon size={14} />}
-              onClick={startCamera}
-              disabled={cameraRunning}
-              loading={pendingAction === 'start'}
-            >
-              Start Camera
-            </Button>
-            <Button
-              variant="danger"
-              icon={<SquareIcon size={13} />}
-              onClick={stopCamera}
-              disabled={!cameraRunning}
-              loading={pendingAction === 'stop'}
-            >
-              Stop Camera
-            </Button>
           </div>
         }
       />
+
+      {/* Camera Management Interface */}
+      <section className="cam-mgmt-card" aria-label="Camera Management">
+        <div className="cam-mgmt-header">
+          <div>
+            <h2 className="cam-mgmt-title">Camera Management</h2>
+            <p className="cam-mgmt-sub">
+              Detect connected webcams, assign each device to a classroom, and control streams independently.
+            </p>
+          </div>
+          <Button
+            variant="secondary"
+            size="sm"
+            icon={<RefreshIcon size={14} />}
+            onClick={discoverCameras}
+            loading={discovering}
+          >
+            Detect Available Cameras
+          </Button>
+        </div>
+
+        <form className="cam-mgmt-form" onSubmit={handleAddCamera}>
+          <label className="cam-mgmt-field">
+            <span>Available Camera</span>
+            <select
+              value={selectedIndex}
+              onChange={(e) => setSelectedIndex(e.target.value)}
+            >
+              {discovered.length === 0 ? (
+                <option value="">No cameras detected yet</option>
+              ) : (
+                discovered.map((dev) => (
+                  <option
+                    key={dev.index}
+                    value={dev.index}
+                    disabled={dev.assigned}
+                  >
+                    {dev.name}
+                    {dev.assigned ? ` — Assigned to ${dev.assigned_to}` : ''}
+                  </option>
+                ))
+              )}
+            </select>
+          </label>
+
+          <label className="cam-mgmt-field">
+            <span>Classroom Name</span>
+            <input
+              type="text"
+              value={classroomName}
+              onChange={(e) => setClassroomName(e.target.value)}
+              placeholder="e.g., Classroom 101, Computer Lab"
+            />
+          </label>
+
+          <div className="cam-mgmt-submit">
+            <Button
+              type="submit"
+              variant="primary"
+              loading={adding}
+              disabled={discovered.length === 0}
+            >
+              Add Camera
+            </Button>
+          </div>
+        </form>
+      </section>
 
       {error && (
         <div className="live-error-banner" role="alert">
@@ -197,141 +432,27 @@ const LiveMonitoring = () => {
         </div>
       )}
 
-      <div className="live-layout">
-        {/* Primary Visual Focus: Camera Feed */}
-        <section className="live-feed-card">
-          <div className="live-feed-topbar">
-            <div className="live-feed-title-wrap">
-              <VideoIcon size={16} />
-              <span className="live-feed-title">Primary Classroom Feed</span>
-            </div>
-            <span className="live-feed-meta tabular-nums">
-              {cameraRunning ? 'MJPEG Stream • Active' : 'Stream Idle'}
-            </span>
-          </div>
-
-          <div className="live-video-stage">
-            {cameraRunning ? (
-              <img
-                key={streamKey}
-                src={apiUrl('/video')}
-                alt="Live camera feed"
-                className="live-video-img"
-                onError={() => {
-                  setCameraRunning(false)
-                }}
-              />
-            ) : (
-              <div className="live-standby">
-                <div className="live-standby-icon">
-                  <VideoIcon size={28} />
-                </div>
-                <p className="live-standby-title">Camera Stream is Stopped</p>
-                <p className="live-standby-desc">
-                  Click <strong>Start Camera</strong> above to initialize the webcam and begin real-time YOLOv8 occupancy detection.
-                </p>
-              </div>
-            )}
-          </div>
+      {/* Multi-Camera Responsive Grid */}
+      {cameras.length === 0 ? (
+        <EmptyState
+          icon={<VideoIcon size={24} />}
+          title="No cameras configured yet"
+          description="Select a detected camera above, enter a classroom name (such as Classroom 101), and click Add Camera to begin monitoring."
+        />
+      ) : (
+        <section className="cam-grid" aria-label="Camera Feeds">
+          {cameras.map((cam) => (
+            <CameraFeedCard
+              key={cam.camera_id}
+              camera={cam}
+              onConnect={handleConnect}
+              onDisconnect={handleDisconnect}
+              onRemove={handleRemove}
+              pendingId={pendingId}
+            />
+          ))}
         </section>
-
-        {/* Compact Telemetry Rail */}
-        <aside className="live-telemetry-rail" aria-label="Live Telemetry">
-          {/* Occupancy Card */}
-          <div className="live-info-card">
-            <div className="live-info-top">
-              <span className="live-info-label">Occupancy Count</span>
-              <span className="live-info-icon live-info-icon--blue">
-                <UsersIcon size={17} />
-              </span>
-            </div>
-            <div className="live-info-value-row">
-              <span className="live-info-value tabular-nums">{occupancy}</span>
-              <span className="live-info-unit">
-                {occupancy === 1 ? 'person detected' : 'people detected'}
-              </span>
-            </div>
-          </div>
-
-          {/* Energy Wastage Indicator */}
-          <div
-            className={`live-info-card ${
-              isWasting ? 'live-info-card--alert' : 'live-info-card--optimal'
-            }`}
-          >
-            <div className="live-info-top">
-              <span className="live-info-label">Energy Wastage</span>
-              <span
-                className={`live-info-icon ${
-                  isWasting ? 'live-info-icon--red' : 'live-info-icon--emerald'
-                }`}
-              >
-                {isWasting ? <AlertTriangleIcon size={17} /> : <CheckCircleIcon size={17} />}
-              </span>
-            </div>
-            <div className="live-wastage-status">
-              <StatusBadge
-                label={isWasting ? 'Wastage Detected' : 'No Active Wastage'}
-                tone={isWasting ? 'danger' : 'success'}
-                pulse={isWasting}
-              />
-            </div>
-            <div className="live-wastage-metrics tabular-nums">
-              <span>{wastedEnergy.toFixed(5)} kWh</span>
-              <span>•</span>
-              <span>₹{wastedCost.toFixed(2)}</span>
-            </div>
-          </div>
-
-          {/* Active Power Draw */}
-          <div className="live-info-card">
-            <div className="live-info-top">
-              <span className="live-info-label">Active Power Load</span>
-              <span className="live-info-icon live-info-icon--amber">
-                <ZapIcon size={17} />
-              </span>
-            </div>
-            <div className="live-info-value-row">
-              <span className="live-info-value tabular-nums">{totalPower.toFixed(0)}</span>
-              <span className="live-info-unit">Watts</span>
-            </div>
-          </div>
-
-          {/* Compact Appliance Cards */}
-          <div className="live-appliances-card">
-            <div className="live-appliances-heading">Appliance States</div>
-            <div className="live-appliance-items">
-              {applianceCards.map((item) => {
-                const isOn = item.status === 'ON'
-                return (
-                  <div key={item.label} className="live-appliance-item">
-                    <div className="live-appliance-left">
-                      <span
-                        className={`live-appliance-icon ${
-                          isOn ? 'live-appliance-icon--on' : ''
-                        }`}
-                      >
-                        {item.icon}
-                      </span>
-                      <span className="live-appliance-name">{item.label}</span>
-                    </div>
-                    <StatusBadge
-                      label={item.status}
-                      tone={
-                        isOn && occupancy === 0
-                          ? 'danger'
-                          : isOn
-                          ? 'success'
-                          : 'neutral'
-                      }
-                    />
-                  </div>
-                )
-              })}
-            </div>
-          </div>
-        </aside>
-      </div>
+      )}
     </div>
   )
 }

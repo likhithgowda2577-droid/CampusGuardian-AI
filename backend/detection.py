@@ -4,6 +4,7 @@
 - Appliance detection using Roboflow API (optional)."""
 import os
 import json
+import threading
 import requests
 import cv2
 import numpy as np
@@ -13,12 +14,14 @@ from . import config
 
 # Load YOLOv8 nano model once
 _yolo_model = YOLO('yolov8n.pt')  # tiny model, fast enough for demo
+_yolo_lock = threading.Lock()
 
 def detect_people(frame: "np.ndarray") -> List[Dict]:
     """Run YOLOv8 person detection on a frame.
     Returns a list of dicts: {"bbox": [x1,y1,x2,y2], "conf": float}
     """
-    results = _yolo_model(frame)
+    with _yolo_lock:
+        results = _yolo_model(frame, verbose=False)
     persons = []
     for r in results:
         for box in r.boxes:

@@ -1,52 +1,62 @@
-import asyncio
 import datetime
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 from . import database, config
 
-# In‑memory map: (appliance) -> last seen ON timestamp
-_last_on: Dict[str, datetime.datetime] = {}
+# In-memory map: (camera_id, appliance) -> last seen ON timestamp
+_last_on: Dict[Tuple[str, str], datetime.datetime] = {}
 
-async def process(appliance_statuses: dict, persons: List[dict], energy: dict):
-    """Check for energy wastage and create alerts.
-    Called each frame after detections.
-    """
+
+async def process(
+    appliance_statuses: dict,
+    persons: List[dict],
+    energy: dict,
+    camera_id: str = "default",
+    classroom_name: str = "Default Classroom",
+):
+    """Check for energy wastage and create alerts independently per camera/classroom."""
     now = datetime.datetime.utcnow()
     empty = len(persons) == 0
-    # Record ON timestamps
+
     for name, info in appliance_statuses.items():
-        status = info.get('status')
-        if status == 'ON':
-            _last_on.setdefault(name, now)
+        key = (camera_id, name)
+        status = info.get("status")
+        if status == "ON":
+            _last_on.setdefault(key, now)
         else:
-            _last_on.pop(name, None)
-    # Generate alerts for appliances that have been ON for longer than ALERT_DELAY while empty
+            _last_on.pop(key, None)
+
     alerts_to_create = []
     if empty:
-        for name, on_time in list(_last_on.items()):
+        for (cam_key, name), on_time in list(_last_on.items()):
+            if cam_key != camera_id:
+                continue
             elapsed = (now - on_time).total_seconds()
             if elapsed >= config.settings.ALERT_DELAY:
-                # Build explanation
-                explanation = f"Energy wastage detected because the classroom has 0 occupants while the {name.lower()} is running."
+                explanation = (
+                    f"Energy wastage detected in {classroom_name} because occupancy is 0 "
+                    f"while the {name.lower()} is running."
+                )
                 alerts_to_create.append(
                     {
+                        "classroom": classroom_name,
                         "appliance": name,
                         "status": "ON",
                         "occupancy": 0,
                         "timestamp": now,
                         "duration_seconds": int(elapsed),
-                        "energy_wasted_kwh": energy.get('wasted_energy_kwh', 0),
-                        "cost": energy.get('wasted_cost', 0),
+                        "energy_wasted_kwh": energy.get("wasted_energy_kwh", 0),
+                        "cost": energy.get("wasted_cost", 0),
                         "explanation": explanation,
                     }
                 )
-                # Reset timer to avoid duplicate alerts until status changes
-                _last_on.pop(name, None)
-    # Persist alerts
-    if alerts_to_create:
-        db = database.SessionLocal()
+                _last_on.pop((cam_key, name), None)
+
+    db = database.SessionLocal()
+    try:
         for a in alerts_to_create:
             db_alert = database.Alert(
+                classroom=a["classroom"],
                 appliance=a["appliance"],
                 status=a["status"],
                 occupancy=a["occupancy"],
@@ -57,17 +67,13 @@ async def process(appliance_statuses: dict, persons: List[dict], energy: dict):
                 explanation=a["explanation"],
             )
             db.add(db_alert)
+
+        history = database.DetectionHistory(
+            occupancy=len(persons),
+            appliances=appliance_statuses,
+            energy=energy,
+        )
+        db.add(history)
         db.commit()
+    finally:
         db.close()
-    # Also store detection history (optional)
-    db = database.SessionLocal()
-    history = database.DetectionHistory(
-        occupancy=len(persons),
-        appliances=appliance_statuses,
-        energy=energy,
-    )
-    db.add(history)
-    db.commit()
-    db.close()
-    # No return value
-    return

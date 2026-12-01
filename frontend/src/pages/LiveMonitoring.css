@@ -5,10 +5,74 @@
   flex-wrap: wrap;
 }
 
-.live-controls {
+/* Camera Management Panel */
+.cam-mgmt-card {
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 18px 20px;
+  margin-bottom: 20px;
+  box-shadow: var(--shadow-card);
+}
+
+.cam-mgmt-header {
   display: flex;
-  align-items: center;
-  gap: 10px;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.cam-mgmt-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.cam-mgmt-sub {
+  margin: 3px 0 0;
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+}
+
+.cam-mgmt-form {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr auto;
+  gap: 14px;
+  align-items: end;
+}
+
+.cam-mgmt-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cam-mgmt-field span {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.cam-mgmt-field select,
+.cam-mgmt-field input {
+  height: 38px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+}
+
+.cam-mgmt-field select:focus,
+.cam-mgmt-field input:focus {
+  outline: none;
+  border-color: var(--accent-emerald);
+  box-shadow: 0 0 0 3px var(--accent-emerald-soft);
 }
 
 .live-error-banner {
@@ -24,47 +88,74 @@
   font-size: 0.875rem;
 }
 
-.live-layout {
+/* Multi-Camera Grid */
+.cam-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 320px;
-  gap: 20px;
-  align-items: start;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
 }
 
-/* Video Feed Card */
-.live-feed-card {
+.cam-card {
   background: var(--surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
   box-shadow: var(--shadow-card);
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
-.live-feed-topbar {
+.cam-card:hover {
+  border-color: var(--border-strong);
+}
+
+.cam-card--wasting {
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+.cam-card-header {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  padding: 12px 18px;
+  gap: 10px;
+  padding: 14px 16px;
   border-bottom: 1px solid var(--border-subtle);
   background: rgba(15, 23, 42, 0.65);
 }
 
-.live-feed-title-wrap {
+.cam-card-title-group {
+  min-width: 0;
+}
+
+.cam-card-title {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cam-card-device {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cam-card-badges {
   display: flex;
   align-items: center;
-  gap: 8px;
-  color: var(--text-primary);
-  font-size: 0.875rem;
-  font-weight: 600;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
-.live-feed-meta {
-  font-size: 0.76rem;
-  color: var(--text-muted);
-}
-
-.live-video-stage {
-  position: relative;
+.cam-video-stage {
   width: 100%;
   aspect-ratio: 16 / 9;
   background: #060a14;
@@ -73,221 +164,114 @@
   justify-content: center;
 }
 
-.live-video-img {
+.cam-video-img {
   width: 100%;
   height: 100%;
-  object-fit: contain;
+  object-fit: cover;
   display: block;
 }
 
-.live-standby {
+.cam-standby {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  text-align: center;
-  padding: 32px 24px;
-  max-width: 400px;
-}
-
-.live-standby-icon {
-  width: 58px;
-  height: 58px;
-  border-radius: 16px;
-  background: var(--surface-elevated);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-secondary);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  margin-bottom: 14px;
-}
-
-.live-standby-title {
-  margin: 0;
-  font-size: 1rem;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.live-standby-desc {
-  margin: 6px 0 0;
-  font-size: 0.84rem;
-  color: var(--text-secondary);
-}
-
-/* Telemetry Rail */
-.live-telemetry-rail {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.live-info-card {
-  background: var(--surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  padding: 16px 18px;
-  box-shadow: var(--shadow-card);
-  transition: border-color var(--transition-fast);
-}
-
-.live-info-card--alert {
-  border-color: rgba(239, 68, 68, 0.38);
-}
-
-.live-info-card--optimal {
-  border-color: rgba(16, 185, 129, 0.28);
-}
-
-.live-info-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 10px;
-}
-
-.live-info-label {
-  font-size: 0.8rem;
-  font-weight: 500;
-  color: var(--text-secondary);
-}
-
-.live-info-icon {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.live-info-icon--blue {
-  background: var(--accent-blue-soft);
-  color: var(--accent-blue);
-}
-
-.live-info-icon--emerald {
-  background: var(--accent-emerald-soft);
-  color: var(--accent-emerald);
-}
-
-.live-info-icon--red {
-  background: var(--accent-red-soft);
-  color: var(--accent-red);
-}
-
-.live-info-icon--amber {
-  background: var(--accent-amber-soft);
-  color: var(--accent-amber);
-}
-
-.live-info-value-row {
-  display: flex;
-  align-items: baseline;
   gap: 8px;
+  color: var(--text-muted);
+  font-size: 0.82rem;
 }
 
-.live-info-value {
-  font-size: 1.6rem;
-  font-weight: 700;
-  color: var(--text-primary);
-  line-height: 1.1;
+.cam-metrics-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 12px 14px 0;
 }
 
-.live-info-unit {
-  font-size: 0.8rem;
+.cam-metric-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.cam-metric-chip--danger {
+  border-color: rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+}
+
+.cam-metric-label {
+  font-size: 0.7rem;
   color: var(--text-muted);
 }
 
-.live-wastage-status {
-  margin-bottom: 8px;
-}
-
-.live-wastage-metrics {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 0.8rem;
-  color: var(--text-secondary);
-}
-
-.live-appliances-card {
-  background: var(--surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  padding: 16px 18px;
-  box-shadow: var(--shadow-card);
-}
-
-.live-appliances-heading {
-  font-size: 0.82rem;
-  font-weight: 600;
-  color: var(--text-secondary);
-  margin-bottom: 12px;
-}
-
-.live-appliance-items {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.live-appliance-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  background: rgba(15, 23, 42, 0.7);
-  border: 1px solid var(--border-subtle);
-}
-
-.live-appliance-left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.live-appliance-icon {
-  width: 30px;
-  height: 30px;
-  border-radius: 7px;
-  background: rgba(148, 163, 184, 0.1);
-  color: var(--text-secondary);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.live-appliance-icon--on {
-  background: var(--accent-emerald-soft);
-  color: var(--accent-emerald);
-}
-
-.live-appliance-name {
-  font-size: 0.875rem;
-  font-weight: 600;
+.cam-metric-val {
+  font-size: 0.84rem;
   color: var(--text-primary);
 }
 
-@media (max-width: 1080px) {
-  .live-layout {
-    grid-template-columns: 1fr;
-  }
+.cam-appliances-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px 14px 12px;
+}
 
-  .live-telemetry-rail {
-    display: grid;
+.cam-app-pill {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(15, 23, 42, 0.5);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.cam-card-footer {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--border-subtle);
+  background: rgba(15, 23, 42, 0.45);
+  flex-wrap: wrap;
+}
+
+.cam-power-meta {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.cam-power-meta strong {
+  color: var(--text-primary);
+}
+
+.cam-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+@media (max-width: 1280px) {
+  .cam-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .live-appliances-card {
-    grid-column: 1 / -1;
   }
 }
 
-@media (max-width: 600px) {
-  .live-telemetry-rail {
+@media (max-width: 820px) {
+  .cam-mgmt-form {
+    grid-template-columns: 1fr;
+  }
+
+  .cam-grid {
     grid-template-columns: 1fr;
   }
 }

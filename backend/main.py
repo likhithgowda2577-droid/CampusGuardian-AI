@@ -3,43 +3,35 @@ Main entry point for CampusGuardian AI backend.
 
 Features:
 - FastAPI application
-- Camera lifecycle management
+- Multi-camera lifecycle management (up to multiple simultaneous USB/integrated cameras)
 - YOLOv8 person and appliance detection
-- MJPEG video streaming
-- WebSocket live updates
-- Energy calculations and alerts
+- Independent MJPEG video streaming per camera
+- Independent & aggregated WebSocket live updates
+- Per-classroom energy calculations and alerts
 - Dashboard, settings and analytics APIs
 """
 
 import asyncio
 import json
 import logging
-
-from typing import Dict, Set
+import time
+from typing import Any, Dict, Optional, Set
 
 import cv2
-
-from fastapi import (
-    FastAPI,
-    WebSocket,
-    WebSocketDisconnect,
-    HTTPException,
-)
-
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from . import (
-    config,
-    camera,
-    detection,
-    appliance_status,
-    energy_calculator,
     alert_manager,
+    appliance_status,
+    camera,
+    config,
     database,
+    detection,
+    energy_calculator,
 )
-
 
 # -------------------------------------------------
 # LOGGING
@@ -51,7 +43,6 @@ logging.basicConfig(
 )
 
 logger = logging.getLogger(__name__)
-
 
 # -------------------------------------------------
 # FASTAPI APPLICATION
@@ -70,26 +61,74 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-
 # -------------------------------------------------
 # GLOBAL STATE
 # -------------------------------------------------
 
-latest_payload: Dict = {
-    "occupancy": 0,
-    "appliances": {},
-    "energy": {},
-    "demo_mode": config.settings.DEMO_MODE,
-}
-
-latest_frame: bytes | None = None
-
 connected_clients: Set[WebSocket] = set()
 
-camera_task: asyncio.Task | None = None
 
-# Prevent simultaneous camera start/stop requests.
-camera_control_lock = asyncio.Lock()
+def _build_aggregated_payload() -> Dict[str, Any]:
+    """Aggregate live telemetry across all configured camera sessions."""
+    mgr = camera.CameraManager.get()
+    sessions = mgr.list_sessions()
+
+    total_occupancy = 0
+    total_power_watts = 0.0
+    total_energy_kwh = 0.0
+    total_cost = 0.0
+    total_wasted_kwh = 0.0
+    total_wasted_cost = 0.0
+
+    combined_appliances: Dict[str, Dict[str, Any]] = {}
+    combined_per_appliance: Dict[str, Dict[str, Any]] = {}
+
+    for s in sessions:
+        if not s.get("connected"):
+            continue
+        total_occupancy += int(s.get("occupancy", 0))
+        energy = s.get("energy") or {}
+        total_power_watts += float(energy.get("total_power_watts", 0.0))
+        total_energy_kwh += float(energy.get("energy_kwh", 0.0))
+        total_cost += float(energy.get("cost", 0.0))
+        total_wasted_kwh += float(energy.get("wasted_energy_kwh", 0.0))
+        total_wasted_cost += float(energy.get("wasted_cost", 0.0))
+
+        for name, info in (s.get("appliances") or {}).items():
+            prev = combined_appliances.get(name)
+            status = info.get("status", "OFF")
+            if prev is None or status == "ON":
+                combined_appliances[name] = {"status": status}
+
+        for name, p_info in (energy.get("per_appliance") or {}).items():
+            prev_p = combined_per_appliance.get(name)
+            if prev_p is None:
+                combined_per_appliance[name] = {
+                    "power_watts": float(p_info.get("power_watts", 0.0)),
+                    "status": p_info.get("status", "OFF"),
+                    "energy_kwh": float(p_info.get("energy_kwh", 0.0)),
+                    "wasted": bool(p_info.get("wasted", False)),
+                }
+            else:
+                if p_info.get("status") == "ON":
+                    prev_p["status"] = "ON"
+                prev_p["energy_kwh"] += float(p_info.get("energy_kwh", 0.0))
+                prev_p["wasted"] = prev_p["wasted"] or bool(p_info.get("wasted", False))
+
+    return {
+        "occupancy": total_occupancy,
+        "appliances": combined_appliances,
+        "energy": {
+            "total_power_watts": round(total_power_watts, 2),
+            "energy_kwh": round(total_energy_kwh, 5),
+            "cost": round(total_cost, 2),
+            "wasted_energy_kwh": round(total_wasted_kwh, 5),
+            "wasted_cost": round(total_wasted_cost, 2),
+            "per_appliance": combined_per_appliance,
+        },
+        "demo_mode": config.settings.DEMO_MODE,
+        "cameras": sessions,
+    }
 
 
 # -------------------------------------------------
@@ -125,12 +164,12 @@ async def health():
 
 @app.get("/api/dashboard")
 async def get_dashboard():
-    return JSONResponse(content=latest_payload)
+    return JSONResponse(content=_build_aggregated_payload())
 
 
 @app.get("/api/status")
 async def get_status():
-    return JSONResponse(content=latest_payload)
+    return JSONResponse(content=_build_aggregated_payload())
 
 
 # -------------------------------------------------
@@ -139,9 +178,7 @@ async def get_status():
 
 @app.get("/api/alerts")
 async def get_alerts():
-
     db = database.SessionLocal()
-
     try:
         rows = (
             db.query(database.Alert)
@@ -149,11 +186,8 @@ async def get_alerts():
             .limit(100)
             .all()
         )
-
-        result = []
-
-        for r in rows:
-            result.append({
+        result = [
+            {
                 "id": r.id,
                 "classroom": r.classroom,
                 "appliance": r.appliance,
@@ -164,10 +198,10 @@ async def get_alerts():
                 "energy_wasted_kwh": r.energy_wasted_kwh,
                 "cost": r.cost,
                 "explanation": r.explanation,
-            })
-
+            }
+            for r in rows
+        ]
         return JSONResponse(content=result)
-
     finally:
         db.close()
 
@@ -178,34 +212,29 @@ async def get_alerts():
 
 @app.get("/api/energy")
 async def get_energy():
-
     db = database.SessionLocal()
-
     try:
         rows = db.query(database.DetectionHistory).all()
-
         total_energy = 0.0
         total_wasted = 0.0
         total_cost = 0.0
         total_wasted_cost = 0.0
 
         for r in rows:
-
             if r.energy:
-
                 total_energy += r.energy.get("energy_kwh", 0)
                 total_wasted += r.energy.get("wasted_energy_kwh", 0)
-
                 total_cost += r.energy.get("cost", 0)
                 total_wasted_cost += r.energy.get("wasted_cost", 0)
 
-        return JSONResponse(content={
-            "total_energy_kwh": round(total_energy, 5),
-            "total_wasted_kwh": round(total_wasted, 5),
-            "total_cost": round(total_cost, 2),
-            "total_wasted_cost": round(total_wasted_cost, 2),
-        })
-
+        return JSONResponse(
+            content={
+                "total_energy_kwh": round(total_energy, 5),
+                "total_wasted_kwh": round(total_wasted, 5),
+                "total_cost": round(total_cost, 2),
+                "total_wasted_cost": round(total_wasted_cost, 2),
+            }
+        )
     finally:
         db.close()
 
@@ -215,209 +244,39 @@ async def get_energy():
 # -------------------------------------------------
 
 class SettingsResponse(BaseModel):
-
     classroom_name: str = "Default Classroom"
-
     electricity_tariff: float = config.settings.ELECTRICITY_TARIFF
-
     power_light: float = config.settings.POWER_LIGHT
-
     power_fan: float = config.settings.POWER_FAN
-
     power_monitor: float = config.settings.POWER_MONITOR
-
     alert_delay: int = config.settings.ALERT_DELAY
-
     camera_index: int = config.settings.CAMERA_INDEX
-
     person_confidence: float = config.settings.PERSON_CONFIDENCE
-
     appliance_confidence: float = config.settings.APPLIANCE_CONFIDENCE
 
 
 class SettingsUpdate(BaseModel):
-
     classroom_name: str | None = None
-
     electricity_tariff: float | None = None
-
     power_light: float | None = None
-
     power_fan: float | None = None
-
     power_monitor: float | None = None
-
     alert_delay: int | None = None
-
     camera_index: int | None = None
-
     person_confidence: float | None = None
-
     appliance_confidence: float | None = None
 
 
 @app.get("/api/settings", response_model=SettingsResponse)
 async def get_settings():
-
     return SettingsResponse()
 
 
 @app.post("/api/settings")
 async def update_settings(upd: SettingsUpdate):
-
     for field, value in upd.model_dump(exclude_unset=True).items():
-
         setattr(config.settings, field.upper(), value)
-
     return {"detail": "Settings updated"}
-
-
-# -------------------------------------------------
-# CAMERA FRAME READING
-# -------------------------------------------------
-
-async def read_camera_frame(cam):
-
-    """
-    Read a camera frame without blocking the FastAPI event loop.
-
-    The camera lock prevents the capture from being released
-    while a frame is being read.
-    """
-
-    async with cam.lock:
-
-        if not cam.running.is_set():
-            return None
-
-        if cam.cap is None:
-            return None
-
-        cap = cam.cap
-
-        ret, frame = await asyncio.to_thread(cap.read)
-
-        if not ret:
-            return None
-
-        return frame
-
-
-# -------------------------------------------------
-# CAMERA START
-# -------------------------------------------------
-
-@app.post("/api/camera/start")
-async def start_camera():
-
-    global camera_task
-
-    async with camera_control_lock:
-
-        # Prevent duplicate background tasks.
-        if camera_task is not None and not camera_task.done():
-
-            return {
-                "detail": "Camera already running",
-                "running": True,
-            }
-
-        cam = camera.Camera.get()
-
-        # Start camera.
-        try:
-
-            started = await cam.start()
-
-        except Exception as e:
-
-            logger.exception("Camera initialization failed")
-
-            raise HTTPException(
-                status_code=500,
-                detail=f"Camera initialization failed: {str(e)}",
-            )
-
-        if not started:
-
-            if cam.running.is_set():
-
-                return {
-                    "detail": "Camera already running",
-                    "running": True,
-                }
-
-            raise HTTPException(
-                status_code=503,
-                detail="Unable to open camera. Check camera connection and index.",
-            )
-
-        # Start exactly one detection loop.
-        camera_task = asyncio.create_task(_camera_loop())
-
-        logger.info("Camera started successfully")
-
-        return {
-            "detail": "Camera started",
-            "running": True,
-        }
-
-
-# -------------------------------------------------
-# CAMERA STOP
-# -------------------------------------------------
-
-@app.post("/api/camera/stop")
-async def stop_camera():
-
-    global camera_task
-    global latest_frame
-
-    async with camera_control_lock:
-
-        cam = camera.Camera.get()
-
-        if not cam.running.is_set() and cam.cap is None:
-
-            return {
-                "detail": "Camera already stopped",
-                "running": False,
-            }
-
-        # Signal the detection loop to stop.
-        cam.running.clear()
-
-        # Wait for the detection loop to finish before
-        # releasing the camera resource.
-        if camera_task is not None:
-
-            try:
-
-                await camera_task
-
-            except asyncio.CancelledError:
-
-                logger.info("Camera task cancelled")
-
-            except Exception:
-
-                logger.exception("Error while stopping camera task")
-
-            finally:
-
-                camera_task = None
-
-        # Release the actual VideoCapture resource.
-        await cam.stop()
-
-        latest_frame = None
-
-        logger.info("Camera stopped and resources released")
-
-        return {
-            "detail": "Camera stopped",
-            "running": False,
-        }
 
 
 # -------------------------------------------------
@@ -425,198 +284,308 @@ async def stop_camera():
 # -------------------------------------------------
 
 def run_detection(frame):
-
-    """
-    Run YOLO detection outside the FastAPI event loop.
-    """
-
+    """Run YOLO person detection and appliance detection outside the event loop."""
     persons = detection.detect_people(frame)
-
     appliances = detection.detect_appliances(frame)
-
     return persons, appliances
 
 
+def _encode_jpeg(frame) -> Optional[bytes]:
+    ret_enc, buffer = cv2.imencode(".jpg", frame)
+    if ret_enc:
+        return buffer.tobytes()
+    return None
+
+
 # -------------------------------------------------
-# BACKGROUND CAMERA LOOP
+# WEBSOCKET BROADCAST HELPERS
 # -------------------------------------------------
 
-async def _camera_loop():
+async def _broadcast_set(clients: Set[WebSocket], message: str):
+    dead_clients = []
+    for ws in list(clients):
+        try:
+            await ws.send_text(message)
+        except Exception:
+            dead_clients.append(ws)
+    for ws in dead_clients:
+        clients.discard(ws)
 
-    global latest_payload
-    global latest_frame
 
-    cam = camera.Camera.get()
+async def _broadcast(message: str):
+    await _broadcast_set(connected_clients, message)
 
+
+# -------------------------------------------------
+# PER-CAMERA BACKGROUND LOOP
+# -------------------------------------------------
+
+async def _camera_loop(session: camera.CameraSession):
     frame_count = 0
     failed_reads = 0
-
     frame_skip = max(1, config.settings.FRAME_SKIP)
 
-    logger.info("Camera detection loop started")
+    logger.info(
+        "Camera detection loop started for %s (%s, index=%s)",
+        session.camera_id,
+        session.classroom_name,
+        session.camera_index,
+    )
 
     try:
+        while session.running.is_set():
+            frame = await session.read()
 
-        while cam.running.is_set():
-
-            frame = await read_camera_frame(cam)
-
-            # Handle failed camera reads.
             if frame is None:
-
                 failed_reads += 1
-
                 if failed_reads >= 50:
-
+                    session.last_error = "Camera stopped responding after repeated failed reads"
                     logger.error(
-                        "Camera stopped responding after repeated failed reads"
+                        "Camera %s stopped responding after repeated failed reads",
+                        session.camera_id,
                     )
-
                     break
-
-                await asyncio.sleep(0.1)
-
+                await asyncio.sleep(0.05)
                 continue
 
             failed_reads = 0
-
             frame_count += 1
 
-            # Process only selected frames.
-            if frame_count % frame_skip != 0:
+            # Encode latest frame for smooth MJPEG streaming even on skipped detection frames
+            jpg = await asyncio.to_thread(_encode_jpeg, frame)
+            if jpg is not None:
+                session.latest_frame = jpg
 
+            if frame_count % frame_skip != 0:
+                await asyncio.sleep(0.01)
                 continue
 
-            # -----------------------------------------
-            # YOLO DETECTION
-            # -----------------------------------------
-
-            persons, appliances = await asyncio.to_thread(
-                run_detection,
-                frame,
-            )
-
-            if not cam.running.is_set():
+            persons, appliances = await asyncio.to_thread(run_detection, frame)
+            if not session.running.is_set():
                 break
 
-            # -----------------------------------------
-            # APPLIANCE STATUS
-            # -----------------------------------------
+            statuses = appliance_status.classify(appliances, frame)
 
-            statuses = appliance_status.classify(
-                appliances,
-                frame,
-            )
-
-            # -----------------------------------------
-            # ENERGY CALCULATION
-            # -----------------------------------------
+            # Actual elapsed seconds for independent energy calculation
+            now_mono = time.monotonic()
+            if session.last_calc_time is None:
+                elapsed_seconds = 1.0
+            else:
+                elapsed_seconds = min(max(now_mono - session.last_calc_time, 0.05), 10.0)
+            session.last_calc_time = now_mono
 
             energy = energy_calculator.calculate(
                 statuses,
                 persons,
+                elapsed_seconds=elapsed_seconds,
             )
 
-            # -----------------------------------------
-            # ALERT PROCESSING
-            # -----------------------------------------
+            session.total_energy_kwh += float(energy.get("energy_kwh", 0.0))
+            session.total_wasted_kwh += float(energy.get("wasted_energy_kwh", 0.0))
+            session.total_cost += float(energy.get("cost", 0.0))
+            session.total_wasted_cost += float(energy.get("wasted_cost", 0.0))
 
             await alert_manager.process(
                 statuses,
                 persons,
                 energy,
+                camera_id=session.camera_id,
+                classroom_name=session.classroom_name,
             )
 
-            # -----------------------------------------
-            # DASHBOARD PAYLOAD
-            # -----------------------------------------
-
-            payload = {
+            session_payload = {
+                "camera_id": session.camera_id,
+                "camera_index": session.camera_index,
+                "classroom_name": session.classroom_name,
+                "device_name": session.device_name,
+                "connected": True,
                 "occupancy": len(persons),
                 "appliances": statuses,
                 "energy": energy,
+                "total_energy_kwh": round(session.total_energy_kwh, 5),
+                "total_wasted_kwh": round(session.total_wasted_kwh, 5),
+                "total_cost": round(session.total_cost, 2),
+                "total_wasted_cost": round(session.total_wasted_cost, 2),
                 "demo_mode": config.settings.DEMO_MODE,
             }
+            session.latest_payload = session_payload
 
-            latest_payload = payload
-
-            # -----------------------------------------
-            # ENCODE FRAME FOR VIDEO STREAM
-            # -----------------------------------------
-
-            ret_enc, buffer = cv2.imencode(
-                ".jpg",
-                frame,
-            )
-
-            if ret_enc:
-
-                latest_frame = buffer.tobytes()
-
-            # -----------------------------------------
-            # WEBSOCKET BROADCAST
-            # -----------------------------------------
-
-            await _broadcast(
-                json.dumps(payload)
-            )
+            # Broadcast to per-camera subscribers and global dashboard subscribers
+            await _broadcast_set(session.ws_clients, json.dumps(session_payload))
+            await _broadcast(json.dumps(_build_aggregated_payload()))
 
             await asyncio.sleep(0)
 
     except asyncio.CancelledError:
-
-        logger.info("Camera detection loop cancelled")
-
+        logger.info("Camera loop cancelled for %s", session.camera_id)
         raise
-
     except Exception:
-
-        logger.exception("Unexpected error in camera detection loop")
-
+        logger.exception("Unexpected error in camera loop for %s", session.camera_id)
     finally:
+        session.running.clear()
+        try:
+            await session.stop()
+        except Exception:
+            logger.exception("Failed to release camera %s after loop exit", session.camera_id)
 
-        # Release camera if the loop exits unexpectedly.
-        cam.running.clear()
+        await _broadcast_set(session.ws_clients, json.dumps(session.to_summary()))
+        await _broadcast(json.dumps(_build_aggregated_payload()))
+        logger.info("Camera detection loop exited for %s", session.camera_id)
+
+
+async def _connect_session(session: camera.CameraSession) -> Dict[str, Any]:
+    async with session.control_lock:
+        if session.task is not None and not session.task.done():
+            return {
+                "detail": "Camera already connected",
+                "running": True,
+                "camera": session.to_summary(),
+            }
 
         try:
+            started = await session.start()
+        except Exception as e:
+            logger.exception("Camera initialization failed for %s", session.camera_id)
+            raise HTTPException(
+                status_code=500,
+                detail=f"Camera initialization failed: {str(e)}",
+            )
 
-            await cam.stop()
+        if not started and not session.running.is_set():
+            raise HTTPException(
+                status_code=503,
+                detail=session.last_error
+                or f"Unable to open camera index {session.camera_index}.",
+            )
 
-        except Exception:
+        session.task = asyncio.create_task(_camera_loop(session))
+        logger.info("Camera %s connected", session.camera_id)
+        await _broadcast(json.dumps(_build_aggregated_payload()))
+        return {
+            "detail": "Camera connected",
+            "running": True,
+            "camera": session.to_summary(),
+        }
 
-            logger.exception("Failed to release camera after loop exit")
 
-        latest_frame = None
+async def _disconnect_session(session: camera.CameraSession) -> Dict[str, Any]:
+    async with session.control_lock:
+        if not session.running.is_set() and session.cap is None:
+            return {
+                "detail": "Camera already disconnected",
+                "running": False,
+                "camera": session.to_summary(),
+            }
 
-        logger.info("Camera detection loop exited")
+        session.running.clear()
+
+        if session.task is not None:
+            try:
+                await session.task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                logger.exception("Error stopping camera task for %s", session.camera_id)
+            finally:
+                session.task = None
+
+        await session.stop()
+        await _broadcast_set(session.ws_clients, json.dumps(session.to_summary()))
+        await _broadcast(json.dumps(_build_aggregated_payload()))
+        logger.info("Camera %s disconnected and released", session.camera_id)
+        return {
+            "detail": "Camera disconnected",
+            "running": False,
+            "camera": session.to_summary(),
+        }
 
 
 # -------------------------------------------------
-# MJPEG VIDEO STREAM
+# MULTI-CAMERA MANAGEMENT ENDPOINTS
 # -------------------------------------------------
 
-@app.get("/video")
-async def video_stream():
+class AddCameraRequest(BaseModel):
+    camera_index: int
+    classroom_name: str
+    device_name: str = ""
 
-    cam = camera.Camera.get()
 
-    # Do not create a stream if the camera is stopped.
-    if not cam.running.is_set():
+@app.get("/api/cameras/discover")
+async def discover_cameras():
+    mgr = camera.CameraManager.get()
+    devices = await mgr.discover_cameras()
+    return {"cameras": devices}
 
-        return Response(
-            status_code=204,
+
+@app.get("/api/cameras")
+async def list_cameras():
+    mgr = camera.CameraManager.get()
+    return {"cameras": mgr.list_sessions()}
+
+
+@app.post("/api/cameras")
+async def add_camera(req: AddCameraRequest):
+    mgr = camera.CameraManager.get()
+    try:
+        session = await mgr.add_camera(
+            camera_index=req.camera_index,
+            classroom_name=req.classroom_name,
+            device_name=req.device_name,
+            demo_mode=config.settings.DEMO_MODE,
         )
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+    await _broadcast(json.dumps(_build_aggregated_payload()))
+    return {"detail": "Camera added", "camera": session.to_summary()}
+
+
+@app.post("/api/cameras/{camera_id}/connect")
+async def connect_camera(camera_id: str):
+    mgr = camera.CameraManager.get()
+    session = mgr.get_session(camera_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Camera not found")
+    return await _connect_session(session)
+
+
+@app.post("/api/cameras/{camera_id}/disconnect")
+async def disconnect_camera(camera_id: str):
+    mgr = camera.CameraManager.get()
+    session = mgr.get_session(camera_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Camera not found")
+    return await _disconnect_session(session)
+
+
+@app.delete("/api/cameras/{camera_id}")
+async def remove_camera(camera_id: str):
+    mgr = camera.CameraManager.get()
+    removed = await mgr.remove_camera(camera_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail="Camera not found")
+    await _broadcast(json.dumps(_build_aggregated_payload()))
+    return {"detail": "Camera removed", "camera_id": camera_id}
+
+
+@app.get("/api/cameras/{camera_id}/analytics")
+async def get_camera_analytics(camera_id: str):
+    mgr = camera.CameraManager.get()
+    session = mgr.get_session(camera_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Camera not found")
+    return JSONResponse(content=session.to_summary())
+
+
+def _mjpeg_response(session: camera.CameraSession):
+    if not session.running.is_set():
+        return Response(status_code=204)
 
     async def frame_generator():
-
         try:
-
-            while cam.running.is_set():
-
-                frame = latest_frame
-
+            while session.running.is_set():
+                frame = session.latest_frame
                 if frame is not None:
-
                     yield (
                         b"--frame\r\n"
                         b"Content-Type: image/jpeg\r\n"
@@ -626,18 +595,9 @@ async def video_stream():
                         + frame
                         + b"\r\n"
                     )
-
                 await asyncio.sleep(0.05)
-
         except asyncio.CancelledError:
-
-            logger.info("MJPEG client disconnected")
-
             raise
-
-        finally:
-
-            logger.info("MJPEG stream closed")
 
     return StreamingResponse(
         frame_generator(),
@@ -645,61 +605,95 @@ async def video_stream():
     )
 
 
-# -------------------------------------------------
-# WEBSOCKET BROADCAST
-# -------------------------------------------------
-
-async def _broadcast(message: str):
-
-    dead_clients = []
-
-    for ws in list(connected_clients):
-
-        try:
-
-            await ws.send_text(message)
-
-        except Exception:
-
-            dead_clients.append(ws)
-
-    for ws in dead_clients:
-
-        connected_clients.discard(ws)
-
-        logger.info("Removed disconnected WebSocket client")
+@app.get("/api/cameras/{camera_id}/video")
+async def camera_video_stream(camera_id: str):
+    mgr = camera.CameraManager.get()
+    session = mgr.get_session(camera_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Camera not found")
+    return _mjpeg_response(session)
 
 
 # -------------------------------------------------
-# WEBSOCKET ENDPOINT
+# LEGACY SINGLE-CAMERA COMPATIBILITY ENDPOINTS
+# -------------------------------------------------
+
+@app.post("/api/camera/start")
+async def start_camera():
+    mgr = camera.CameraManager.get()
+    session = mgr.find_by_index(config.settings.CAMERA_INDEX)
+    if session is None:
+        if mgr.sessions:
+            session = next(iter(mgr.sessions.values()))
+        else:
+            session = await mgr.add_camera(
+                camera_index=config.settings.CAMERA_INDEX,
+                classroom_name="Default Classroom",
+                device_name=f"Camera {config.settings.CAMERA_INDEX}",
+                demo_mode=config.settings.DEMO_MODE,
+            )
+    return await _connect_session(session)
+
+
+@app.post("/api/camera/stop")
+async def stop_camera():
+    mgr = camera.CameraManager.get()
+    if not mgr.sessions:
+        return {"detail": "Camera already stopped", "running": False}
+    for session in list(mgr.sessions.values()):
+        if session.running.is_set() or session.cap is not None:
+            await _disconnect_session(session)
+    return {"detail": "Camera stopped", "running": False}
+
+
+@app.get("/video")
+async def video_stream():
+    mgr = camera.CameraManager.get()
+    for session in mgr.sessions.values():
+        if session.running.is_set():
+            return _mjpeg_response(session)
+    return Response(status_code=204)
+
+
+# -------------------------------------------------
+# WEBSOCKET ENDPOINTS
 # -------------------------------------------------
 
 @app.websocket("/ws/updates")
 async def websocket_endpoint(ws: WebSocket):
+    await ws.accept()
+    connected_clients.add(ws)
+    try:
+        while True:
+            await ws.receive_text()
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        logger.exception("WebSocket connection error")
+    finally:
+        connected_clients.discard(ws)
+
+
+@app.websocket("/ws/cameras/{camera_id}")
+async def camera_websocket_endpoint(ws: WebSocket, camera_id: str):
+    mgr = camera.CameraManager.get()
+    session = mgr.get_session(camera_id)
+    if session is None:
+        await ws.close(code=1008)
+        return
 
     await ws.accept()
-
-    connected_clients.add(ws)
-
-    logger.info("WebSocket client connected")
-
+    session.ws_clients.add(ws)
     try:
-
+        await ws.send_text(json.dumps(session.to_summary()))
         while True:
-
             await ws.receive_text()
-
     except WebSocketDisconnect:
-
-        logger.info("WebSocket client disconnected")
-
+        pass
     except Exception:
-
-        logger.exception("WebSocket connection error")
-
+        logger.exception("Camera WebSocket error for %s", camera_id)
     finally:
-
-        connected_clients.discard(ws)
+        session.ws_clients.discard(ws)
 
 
 # -------------------------------------------------
@@ -708,34 +702,8 @@ async def websocket_endpoint(ws: WebSocket):
 
 @app.on_event("shutdown")
 async def shutdown_event():
-
-    global camera_task
-    global latest_frame
-
     logger.info("Shutting down CampusGuardian AI backend")
-
-    cam = camera.Camera.get()
-
-    cam.running.clear()
-
-    if camera_task is not None:
-
-        try:
-
-            await camera_task
-
-        except asyncio.CancelledError:
-
-            pass
-
-        except Exception:
-
-            logger.exception("Error stopping camera task during shutdown")
-
-        camera_task = None
-
-    await cam.stop()
-
-    latest_frame = None
-
+    mgr = camera.CameraManager.get()
+    for session in list(mgr.sessions.values()):
+        await _disconnect_session(session)
     logger.info("Backend shutdown complete")
